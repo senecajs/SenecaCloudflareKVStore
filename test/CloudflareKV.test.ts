@@ -1,7 +1,19 @@
 /* Copyright © 2024 Seneca Project Contributors, MIT License. */
 
+import Path from 'node:path'
 import { createServer, Server } from 'node:http'
 import { AddressInfo } from 'node:net'
+import {
+  describe,
+  test,
+  before,
+  after,
+  beforeEach,
+  afterEach,
+  mock,
+} from 'node:test'
+import type { Mock } from 'node:test'
+import assert from 'node:assert/strict'
 
 import Seneca from 'seneca'
 import type {} from '@seneca/entity'
@@ -10,6 +22,10 @@ import { build } from 'esbuild'
 
 import CloudflareKVStoreDoc from '../src/CloudflareKVStoreDoc'
 import CloudflareKVStore from '../src/CloudflareKVStore'
+
+// npm test runs this file compiled, from dist-test/test. The Worker bundle
+// resolves its imports from test/, so it bundles the store from src/.
+const TEST_DIR = Path.join(__dirname, '..', '..', 'test')
 
 const REST = {
   accountId: 'acct-local',
@@ -20,30 +36,33 @@ const REST = {
 let mf: Miniflare
 let standIn: { server: Server; baseUrl: string }
 
-beforeAll(async () => {
+before(async () => {
   mf = await makeMiniflare()
   standIn = await startKVRestStandIn(await mf.getKVNamespace('REST_KV'))
 })
 
-afterAll(async () => {
+after(async () => {
   await new Promise((resolve) => standIn.server.close(resolve))
   await mf.dispose()
 })
 
 describe('CloudflareKVStore', () => {
   test('load-plugin', async () => {
-    expect(CloudflareKVStore).toBeDefined()
-    expect(CloudflareKVStoreDoc).toBeDefined()
+    assert.notEqual(CloudflareKVStore, undefined)
+    assert.notEqual(CloudflareKVStoreDoc, undefined)
 
     const seneca = await makeSeneca('binding')
 
-    expect(seneca.export('CloudflareKVStore/native')).toBeDefined()
-    expect(seneca.export('CloudflareKVStore/native')().client).toBeDefined()
+    assert.notEqual(seneca.export('CloudflareKVStore/native'), undefined)
+    assert.notEqual(
+      seneca.export('CloudflareKVStore/native')().client,
+      undefined,
+    )
     await seneca.close()
   })
 
   test('utils.resolveKeyPrefix', async () => {
-    const utils = CloudflareKVStore['utils']
+    const utils = (CloudflareKVStore as any).utils
     const resolveKeyPrefix = utils.resolveKeyPrefix
     const resolveKey = utils.resolveKey
 
@@ -52,24 +71,24 @@ describe('CloudflareKVStore', () => {
     const ent0 = seneca.make('foo')
     const ent1 = seneca.make('foo/bar')
 
-    expect(resolveKeyPrefix(ent0, { prefix: '', suffix: '' })).toEqual('foo')
-    expect(resolveKeyPrefix(ent1, { prefix: '', suffix: '' })).toEqual(
-      'foo/bar',
-    )
+    assert.equal(resolveKeyPrefix(ent0, { prefix: '', suffix: '' }), 'foo')
+    assert.equal(resolveKeyPrefix(ent1, { prefix: '', suffix: '' }), 'foo/bar')
 
-    expect(resolveKeyPrefix(ent1, { prefix: 'p0', suffix: 's0' })).toEqual(
+    assert.equal(
+      resolveKeyPrefix(ent1, { prefix: 'p0', suffix: 's0' }),
       'p0/foo/bar/s0',
     )
 
-    expect(
+    assert.equal(
       resolveKeyPrefix(ent1, {
         map: { '-/foo/bar': 'FOOBAR' },
         prefix: 'p0',
         suffix: 's0',
       }),
-    ).toEqual('FOOBAR')
+      'FOOBAR',
+    )
 
-    expect(resolveKey(ent0, 'i0', { prefix: '', suffix: '' })).toEqual('foo/i0')
+    assert.equal(resolveKey(ent0, 'i0', { prefix: '', suffix: '' }), 'foo/i0')
   })
 
   test('prefix and suffix options', async () => {
@@ -77,12 +96,13 @@ describe('CloudflareKVStore', () => {
     const kv = await mf.getKVNamespace('TEST_KV')
 
     const a = await seneca.entity('foo/plain').data$({ x: 1 }).save$()
-    expect(await kv.get('p1/foo/plain/s1/' + a.id)).toEqual(
+    assert.equal(
+      await kv.get('p1/foo/plain/s1/' + a.id),
       JSON.stringify({ x: 1, id: a.id }),
     )
 
     const loaded = await seneca.entity('foo/plain').load$(a.id)
-    expect(loaded).toMatchObject({ id: a.id, x: 1 })
+    assert.partialDeepStrictEqual(loaded, { id: a.id, x: 1 })
     await seneca.close()
   })
 
@@ -94,13 +114,13 @@ describe('CloudflareKVStore', () => {
     })
 
     const a = await seneca.entity('gen/item').data$({ x: 1 }).save$()
-    expect(a.id).toEqual('gen-1')
+    assert.equal(a.id, 'gen-1')
 
     // undefined from the option: the entity plugin generates the id.
     const b = await seneca.entity('gen/other').data$({ x: 2 }).save$()
-    expect(typeof b.id).toEqual('string')
-    expect(b.id.length).toBeGreaterThan(0)
-    expect(b.id).not.toMatch(/^gen-/)
+    assert.equal(typeof b.id, 'string')
+    assert.ok(b.id.length > 0)
+    assert.doesNotMatch(b.id, /^gen-/)
     await seneca.close()
   })
 
@@ -112,9 +132,10 @@ describe('CloudflareKVStore', () => {
         .use('@seneca/entity')
         .use(CloudflareKVStore, bad)
       await seneca.ready()
-      expect(errs.map((err: any) => err.code)).toEqual([
-        'invalid_plugin_option',
-      ])
+      assert.deepEqual(
+        errs.map((err: any) => err.code),
+        ['invalid_plugin_option'],
+      )
       await seneca.close()
     }
   })
@@ -123,136 +144,146 @@ describe('CloudflareKVStore', () => {
 // The same entity tests run through the Workers KV binding and through the
 // REST client. The REST client talks to a local stand-in for the Workers
 // KV REST API, backed by a Miniflare KV namespace.
-describe.each(['binding', 'rest'] as const)('crud (%s)', (mode) => {
-  let seneca: any
+for (const mode of ['binding', 'rest'] as const)
+  describe(`crud (${mode})`, () => {
+    let seneca: any
 
-  beforeAll(async () => {
-    seneca = await makeSeneca(mode)
-  })
-
-  afterAll(async () => {
-    await seneca.close()
-  })
-
-  test('save and load by id', async () => {
-    const foo = await seneca.entity('foo/bar').data$({ x: 1, y: 'a' }).save$()
-
-    expect(foo.id).toBeDefined()
-    expect(foo).toMatchObject({ x: 1, y: 'a' })
-
-    const loaded = await seneca.entity('foo/bar').load$(foo.id)
-    expect(loaded).toMatchObject({ id: foo.id, x: 1, y: 'a' })
-  })
-
-  test('load missing returns null', async () => {
-    const loaded = await seneca.entity('foo/bar').load$('not-an-id')
-    expect(loaded).toEqual(null)
-  })
-
-  test('load by query', async () => {
-    await seneca.entity('foo/query').data$({ test: 'query01', n: 7 }).save$()
-
-    const loaded = await seneca.entity('foo/query').load$({ n: 7 })
-    expect(loaded).toMatchObject({ test: 'query01', n: 7 })
-
-    const missing = await seneca.entity('foo/query').load$({ n: -1 })
-    expect(missing).toEqual(null)
-  })
-
-  test('update existing entity', async () => {
-    const ent = await seneca.entity('foo/upd').data$({ x: 1 }).save$()
-
-    ent.x = 2
-    const updated = await ent.save$()
-    expect(updated).toMatchObject({ id: ent.id, x: 2 })
-
-    const loaded = await seneca.entity('foo/upd').load$(ent.id)
-    expect(loaded.x).toEqual(2)
-  })
-
-  test('list, sort, skip and limit', async () => {
-    for (let i = 0; i < 5; i++) {
-      await seneca.entity('foo/chunk').data$({ test: 'list01', n: i }).save$()
-    }
-
-    const all = await seneca.entity('foo/chunk').list$({ test: 'list01' })
-
-    expect(all.length).toEqual(5)
-
-    const sorted = await seneca.entity('foo/chunk').list$({
-      test: 'list01',
-      sort$: { n: 1 },
-    })
-    expect(sorted.map((n: any) => n.n)).toEqual([0, 1, 2, 3, 4])
-
-    const sortedDesc = await seneca.entity('foo/chunk').list$({
-      test: 'list01',
-      sort$: { n: -1 },
-    })
-    expect(sortedDesc.map((n: any) => n.n)).toEqual([4, 3, 2, 1, 0])
-
-    const page = await seneca.entity('foo/chunk').list$({
-      test: 'list01',
-      sort$: { n: 1 },
-      skip$: 1,
-      limit$: 2,
-    })
-    expect(page.map((n: any) => n.n)).toEqual([1, 2])
-  })
-
-  test('list with fields$', async () => {
-    const ent = await seneca
-      .entity('foo/field')
-      .data$({ test: 'fields01', a: 1, b: 2 })
-      .save$()
-
-    const list = await seneca.entity('foo/field').list$({
-      test: 'fields01',
-      fields$: ['a'],
+    before(async () => {
+      seneca = await makeSeneca(mode)
     })
 
-    expect(list.length).toEqual(1)
-    expect(list[0]).toMatchObject({ id: ent.id, a: 1 })
-    expect(list[0].b).toBeUndefined()
-  })
+    after(async () => {
+      await seneca.close()
+    })
 
-  test('remove by id', async () => {
-    const ent = await seneca.entity('foo/bar').data$({ x: 9 }).save$()
+    test('save and load by id', async () => {
+      const foo = await seneca.entity('foo/bar').data$({ x: 1, y: 'a' }).save$()
 
-    await seneca.entity('foo/bar').remove$(ent.id)
+      assert.notEqual(foo.id, undefined)
+      assert.partialDeepStrictEqual(foo, { x: 1, y: 'a' })
 
-    const loaded = await seneca.entity('foo/bar').load$(ent.id)
-    expect(loaded).toEqual(null)
-  })
+      const loaded = await seneca.entity('foo/bar').load$(foo.id)
+      assert.partialDeepStrictEqual(loaded, { id: foo.id, x: 1, y: 'a' })
+    })
 
-  test('remove first match', async () => {
-    for (let i = 0; i < 2; i++) {
-      await seneca.entity('foo/rmone').data$({ test: 'rmone01' }).save$()
-    }
+    test('load missing returns null', async () => {
+      const loaded = await seneca.entity('foo/bar').load$('not-an-id')
+      assert.equal(loaded, null)
+    })
 
-    await seneca.entity('foo/rmone').remove$({ test: 'rmone01' })
+    test('load by query', async () => {
+      await seneca.entity('foo/query').data$({ test: 'query01', n: 7 }).save$()
 
-    const list = await seneca.entity('foo/rmone').list$({ test: 'rmone01' })
-    expect(list.length).toEqual(1)
-  })
+      const loaded = await seneca.entity('foo/query').load$({ n: 7 })
+      assert.partialDeepStrictEqual(loaded, { test: 'query01', n: 7 })
 
-  test('remove with all$', async () => {
-    for (let i = 0; i < 3; i++) {
-      await seneca
-        .entity('foo/rmall')
-        .data$({ test: 'rmall01', n: i })
+      const missing = await seneca.entity('foo/query').load$({ n: -1 })
+      assert.equal(missing, null)
+    })
+
+    test('update existing entity', async () => {
+      const ent = await seneca.entity('foo/upd').data$({ x: 1 }).save$()
+
+      ent.x = 2
+      const updated = await ent.save$()
+      assert.partialDeepStrictEqual(updated, { id: ent.id, x: 2 })
+
+      const loaded = await seneca.entity('foo/upd').load$(ent.id)
+      assert.equal(loaded.x, 2)
+    })
+
+    test('list, sort, skip and limit', async () => {
+      for (let i = 0; i < 5; i++) {
+        await seneca.entity('foo/chunk').data$({ test: 'list01', n: i }).save$()
+      }
+
+      const all = await seneca.entity('foo/chunk').list$({ test: 'list01' })
+
+      assert.equal(all.length, 5)
+
+      const sorted = await seneca.entity('foo/chunk').list$({
+        test: 'list01',
+        sort$: { n: 1 },
+      })
+      assert.deepEqual(
+        sorted.map((n: any) => n.n),
+        [0, 1, 2, 3, 4],
+      )
+
+      const sortedDesc = await seneca.entity('foo/chunk').list$({
+        test: 'list01',
+        sort$: { n: -1 },
+      })
+      assert.deepEqual(
+        sortedDesc.map((n: any) => n.n),
+        [4, 3, 2, 1, 0],
+      )
+
+      const page = await seneca.entity('foo/chunk').list$({
+        test: 'list01',
+        sort$: { n: 1 },
+        skip$: 1,
+        limit$: 2,
+      })
+      assert.deepEqual(
+        page.map((n: any) => n.n),
+        [1, 2],
+      )
+    })
+
+    test('list with fields$', async () => {
+      const ent = await seneca
+        .entity('foo/field')
+        .data$({ test: 'fields01', a: 1, b: 2 })
         .save$()
-    }
 
-    await seneca.entity('foo/rmall').remove$({ test: 'rmall01', all$: true })
+      const list = await seneca.entity('foo/field').list$({
+        test: 'fields01',
+        fields$: ['a'],
+      })
 
-    const list = await seneca.entity('foo/rmall').list$({ test: 'rmall01' })
-    expect(list).toEqual([])
+      assert.equal(list.length, 1)
+      assert.partialDeepStrictEqual(list[0], { id: ent.id, a: 1 })
+      assert.equal(list[0].b, undefined)
+    })
+
+    test('remove by id', async () => {
+      const ent = await seneca.entity('foo/bar').data$({ x: 9 }).save$()
+
+      await seneca.entity('foo/bar').remove$(ent.id)
+
+      const loaded = await seneca.entity('foo/bar').load$(ent.id)
+      assert.equal(loaded, null)
+    })
+
+    test('remove first match', async () => {
+      for (let i = 0; i < 2; i++) {
+        await seneca.entity('foo/rmone').data$({ test: 'rmone01' }).save$()
+      }
+
+      await seneca.entity('foo/rmone').remove$({ test: 'rmone01' })
+
+      const list = await seneca.entity('foo/rmone').list$({ test: 'rmone01' })
+      assert.equal(list.length, 1)
+    })
+
+    test('remove with all$', async () => {
+      for (let i = 0; i < 3; i++) {
+        await seneca
+          .entity('foo/rmall')
+          .data$({ test: 'rmall01', n: i })
+          .save$()
+      }
+
+      await seneca.entity('foo/rmall').remove$({ test: 'rmall01', all$: true })
+
+      const list = await seneca.entity('foo/rmall').list$({ test: 'rmall01' })
+      assert.deepEqual(list, [])
+    })
   })
-})
 
 describe('makeRestClient', () => {
-  const makeRestClient = CloudflareKVStore['utils'].makeRestClient
+  const makeRestClient = (CloudflareKVStore as any).utils.makeRestClient
 
   const cf = {
     accountId: 'acc01',
@@ -263,10 +294,10 @@ describe('makeRestClient', () => {
 
   describe('request shape (fetch mock)', () => {
     const realFetch = global.fetch
-    let fetchMock: jest.Mock
+    let fetchMock: Mock<(...args: any[]) => any>
 
     beforeEach(() => {
-      fetchMock = jest.fn()
+      fetchMock = mock.fn()
       ;(global as any).fetch = fetchMock
     })
 
@@ -275,47 +306,59 @@ describe('makeRestClient', () => {
     })
 
     test('get found', async () => {
-      fetchMock.mockResolvedValue({
+      fetchMock.mock.mockImplementation(async () => ({
         ok: true,
         status: 200,
         text: async () => '{"id":"i0"}',
-      })
+      }))
 
       const client = makeRestClient(cf)
       const value = await client.get('foo/bar/i0')
 
-      expect(value).toEqual('{"id":"i0"}')
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://example.test/client/v4/accounts/acc01/storage/kv/' +
-          'namespaces/ns01/values/foo%2Fbar%2Fi0',
-        { headers: { Authorization: 'Bearer tok01' } },
+      assert.equal(value, '{"id":"i0"}')
+      // One call, with these arguments (jest: toHaveBeenCalledWith).
+      assert.deepEqual(
+        fetchMock.mock.calls.map((call) => call.arguments),
+        [
+          [
+            'https://example.test/client/v4/accounts/acc01/storage/kv/' +
+              'namespaces/ns01/values/foo%2Fbar%2Fi0',
+            { headers: { Authorization: 'Bearer tok01' } },
+          ],
+        ],
       )
     })
 
     test('get not found', async () => {
-      fetchMock.mockResolvedValue({ ok: false, status: 404 })
+      fetchMock.mock.mockImplementation(async () => ({
+        ok: false,
+        status: 404,
+      }))
 
       const client = makeRestClient(cf)
       const value = await client.get('foo/bar/missing')
 
-      expect(value).toEqual(null)
+      assert.equal(value, null)
     })
 
     test('list', async () => {
-      fetchMock.mockResolvedValue({
+      fetchMock.mock.mockImplementation(async () => ({
         ok: true,
         status: 200,
         json: async () => ({
           result: [{ name: 'foo/bar/i0' }, { name: 'foo/bar/i1' }],
           result_info: { cursor: '' },
         }),
-      })
+      }))
 
       const client = makeRestClient(cf)
       const res = await client.list({ prefix: 'foo/bar/' })
 
-      expect(res.keys).toEqual([{ name: 'foo/bar/i0' }, { name: 'foo/bar/i1' }])
-      expect(res.list_complete).toEqual(true)
+      assert.deepEqual(res.keys, [
+        { name: 'foo/bar/i0' },
+        { name: 'foo/bar/i1' },
+      ])
+      assert.equal(res.list_complete, true)
     })
   })
 
@@ -328,21 +371,21 @@ describe('makeRestClient', () => {
       }
 
       const first = await client.list({ prefix: 'page/item/', limit: 10 })
-      expect(first.keys.length).toEqual(10)
-      expect(first.list_complete).toEqual(false)
-      expect(typeof first.cursor).toEqual('string')
+      assert.equal(first.keys.length, 10)
+      assert.equal(first.list_complete, false)
+      assert.equal(typeof first.cursor, 'string')
 
       const second = await client.list({
         prefix: 'page/item/',
         limit: 10,
         cursor: first.cursor,
       })
-      expect(second.keys.map((k: any) => k.name)).toEqual([
-        'page/item/i10',
-        'page/item/i11',
-      ])
-      expect(second.list_complete).toEqual(true)
-      expect(second.cursor).toBeUndefined()
+      assert.deepEqual(
+        second.keys.map((k: any) => k.name),
+        ['page/item/i10', 'page/item/i11'],
+      )
+      assert.equal(second.list_complete, true)
+      assert.equal(second.cursor, undefined)
     })
 
     test('HTTP errors', async () => {
@@ -352,18 +395,18 @@ describe('makeRestClient', () => {
         baseUrl: standIn.baseUrl,
       })
 
-      await expect(client.get('k')).rejects.toThrow(
-        'CloudflareKVStore: get failed: 403',
-      )
-      await expect(client.put('k', 'v')).rejects.toThrow(
-        'CloudflareKVStore: put failed: 403',
-      )
-      await expect(client.delete('k')).rejects.toThrow(
-        'CloudflareKVStore: delete failed: 403',
-      )
-      await expect(client.list({ prefix: 'k' })).rejects.toThrow(
-        'CloudflareKVStore: list failed: 403',
-      )
+      await assert.rejects(client.get('k'), {
+        message: /CloudflareKVStore: get failed: 403/,
+      })
+      await assert.rejects(client.put('k', 'v'), {
+        message: /CloudflareKVStore: put failed: 403/,
+      })
+      await assert.rejects(client.delete('k'), {
+        message: /CloudflareKVStore: delete failed: 403/,
+      })
+      await assert.rejects(client.list({ prefix: 'k' }), {
+        message: /CloudflareKVStore: list failed: 403/,
+      })
     })
 
     test('entity action error', async () => {
@@ -379,18 +422,18 @@ describe('makeRestClient', () => {
         'silent',
       )
 
-      await expect(
-        seneca.entity('foo/bar').data$({ x: 1 }).save$(),
-      ).rejects.toThrow('put failed: 403')
-      await expect(seneca.entity('foo/bar').load$('i0')).rejects.toThrow(
-        'get failed: 403',
-      )
-      await expect(seneca.entity('foo/bar').list$({})).rejects.toThrow(
-        'list failed: 403',
-      )
-      await expect(seneca.entity('foo/bar').remove$('i0')).rejects.toThrow(
-        'delete failed: 403',
-      )
+      await assert.rejects(seneca.entity('foo/bar').data$({ x: 1 }).save$(), {
+        message: /put failed: 403/,
+      })
+      await assert.rejects(seneca.entity('foo/bar').load$('i0'), {
+        message: /get failed: 403/,
+      })
+      await assert.rejects(seneca.entity('foo/bar').list$({}), {
+        message: /list failed: 403/,
+      })
+      await assert.rejects(seneca.entity('foo/bar').remove$('i0'), {
+        message: /delete failed: 403/,
+      })
       await seneca.close()
     })
   })
@@ -444,10 +487,10 @@ describe('inside workerd', () => {
     try {
       const res = await worker.dispatchFetch('http://localhost/')
       const out: any = await res.json()
-      expect(out.loaded).toMatchObject({ n: 1 })
-      expect(out.list).toEqual([2, 1])
-      expect(out.gone).toEqual(null)
-      expect(out.same).toEqual(true)
+      assert.partialDeepStrictEqual(out.loaded, { n: 1 })
+      assert.deepEqual(out.list, [2, 1])
+      assert.equal(out.gone, null)
+      assert.equal(out.same, true)
     } finally {
       await worker.dispose()
     }
@@ -459,7 +502,7 @@ describe('inside workerd', () => {
 // needs through the nodejs_compat flag.
 async function bundleWorker(contents: string) {
   const out = await build({
-    stdin: { contents, resolveDir: __dirname, loader: 'ts' },
+    stdin: { contents, resolveDir: TEST_DIR, loader: 'ts' },
     bundle: true,
     platform: 'node',
     format: 'esm',
